@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f6fa">
-  <title>PDF4Um — strumenti PDF</title>
+  <title>PDF4U — strumenti per documenti</title>
   <link rel="stylesheet" href="styles.css">
   <script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous" defer></script>
   <script src="app.js" defer></script>
@@ -23,8 +23,11 @@
 
   <section class="site-header page-intro" aria-labelledby="page-title">
     <div>
-      <p class="eyebrow">PDF4Um · strumenti per i tuoi documenti</p>
-      <h1 id="page-title">Lavora con PDF e documenti</h1>
+      <!-- Modifica qui: logo e h1 affiancati -->
+      <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 8px;">
+        <img src="/pdf4u.png" alt="PDF4U" style="height: 50px; width: auto; object-fit: contain;">
+        <h1 id="page-title" style="margin: 0; color: #5e6d82; font-weight: 500;">Lavora con PDF e documenti</h1>
+      </div>
       <p class="local-note"><span class="local-dot" aria-hidden="true"></span>I file vengono elaborati temporaneamente; gli originali non vengono modificati</p>
     </div>
   </section>
@@ -115,6 +118,13 @@
             <span class="operation-label">Immagini in PDF</span>
           </span>
         </label>
+	   <label class="operation-option">
+          <input type="radio" name="operation" value="pdf-to-images">
+          <span class="operation-content">
+            <svg class="operation-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 3.75h8l4 4v12.5H6z"/><path d="M14 3.75v4h4M9 12h6M9 15h6M9 18h4"/></svg>
+            <span class="operation-label">PDF in Immagini</span>
+          </span>
+        </label>
         <label class="operation-option">
           <input type="radio" name="operation" value="docx-to-pdf">
           <span class="operation-content">
@@ -129,6 +139,13 @@
             <span class="operation-label">PDF in DOCX</span>
           </span>
         </label>
+		<label class="operation-option">
+		  <input type="radio" name="operation" value="extract-area">
+		  <span class="operation-content">
+			<svg class="operation-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h4v4H7z"/></svg>
+			<span class="operation-label">Estrai Area</span>
+		  </span>
+		</label>
       </fieldset>
 
       <section class="settings-panel" data-panel="split" aria-labelledby="split-heading">
@@ -219,10 +236,36 @@
         <p class="panel-note">Le copie protette saranno scaricate in un archivio ZIP.</p>
       </section>
 
-      <section class="settings-panel" data-panel="extract" aria-labelledby="extract-heading" hidden>
+       <section class="settings-panel" data-panel="extract" aria-labelledby="extract-heading" hidden>
         <h3 id="extract-heading">Estrai il testo</h3>
         <p>Il testo trovato nel PDF verrà scaricato come file UTF-8 con estensione <code>.txt</code>.</p>
+        
+        <div class="field">
+          <label for="extract-pages">Pagine da estrarre <span class="optional">(facoltativo)</span></label>
+          <input id="extract-pages" type="text" placeholder="Es. 1, 3-5, 8" aria-describedby="extract-pages-help">
+          <small id="extract-pages-help" class="field-help">Lascia vuoto per estrarre tutto il testo. Usa il trattino per gli intervalli (es. 2-4) e la virgola per le pagine singole (es. 1, 5).</small>
+        </div>
       </section>
+		
+		<section class="settings-panel" data-panel="extract-area" aria-labelledby="extract-area-heading" hidden>
+		  <h3 id="extract-area-heading">Estrai testo da un'area</h3>
+		  <p>Carica un PDF, poi disegna un rettangolo sull'anteprima per estrarre il testo contenuto.</p>
+
+		  <div class="page-navigation" style="margin-top: 15px;">
+			<button id="extract-area-page-previous" class="button button-quiet" type="button" aria-label="Pagina precedente">←</button>
+			<label for="extract-area-page-select">Pagina</label>
+			<select id="extract-area-page-select"></select>
+			<button id="extract-area-page-next" class="button button-quiet" type="button" aria-label="Pagina successiva">→</button>
+		  </div>
+
+		  <div id="extract-area-view" class="anonymize-page-view" style="margin-top: 10px;">
+			<!-- Qui verrà inserita l'immagine con il layer di disegno -->
+		  </div>
+
+		  <!-- Questo campo nasconderà le coordinate x0, y0, x1, y1 in formato JSON -->
+		  <input type="hidden" id="extract-area-data" value="">
+		  <p id="extract-area-status" class="field-help" style="color: var(--blue); font-weight: bold; margin-top: 10px;"></p>
+		</section>
 
       <section class="settings-panel" data-panel="anonymize" aria-labelledby="anonymize-heading" hidden>
         <h3 id="anonymize-heading">Anonimizza il PDF</h3>
@@ -272,7 +315,11 @@
         <h3 id="images-to-pdf-heading">Converti immagini in PDF</h3>
         <p>Seleziona immagini JPG o PNG: verranno unite in un unico PDF multipagina, nell'ordine mostrato. Ogni immagine viene adattata proporzionalmente a una pagina A4, senza ritagli.</p>
       </section>
-
+      <section class="settings-panel" data-panel="pdf-to-images" aria-labelledby="pdf-to-images-heading" hidden>
+        <h3 id="pdf-to-images-heading">Converti PDF in Immagini</h3>
+        <p>Il PDF verrà convertito in una serie di immagini PNG (una per ogni pagina) e scaricato come archivio ZIP.</p>
+        <p class="panel-note">Le immagini avranno una risoluzione di 150 DPI, ottimale per la visualizzazione a schermo.</p>
+      </section>
       <section class="settings-panel" data-panel="docx-to-pdf" aria-labelledby="docx-to-pdf-heading" hidden>
         <h3 id="docx-to-pdf-heading">Converti DOCX in PDF</h3>
         <p>Seleziona un documento DOCX. La conversione mantiene dimensioni pagina, margini, elenchi e molti stili di paragrafo e carattere. I font non incorporati possono essere sostituiti e l'impaginazione complessa può differire dall'originale. Il documento viene elaborato sul server e rimosso al termine della richiesta.</p>

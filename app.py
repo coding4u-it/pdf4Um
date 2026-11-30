@@ -1,3 +1,4 @@
+import pymupdf
 import base64
 from html.parser import HTMLParser
 import json
@@ -178,7 +179,8 @@ def create_app() -> Flask:
     def api(operation: str):
         if operation not in {
             "split", "merge", "rename", "encrypt", "extract-text", "images-to-pdf",
-            "docx-to-pdf", "pdf-to-docx", "anonymize-preview", "anonymize",
+            "docx-to-pdf", "pdf-to-docx", "anonymize-preview", "anonymize", 
+            "pdf-to-images", "extract-area"
         }:
             abort(404)
         if request.method != "POST":
@@ -357,12 +359,65 @@ def _run_operation(operation: str, workspace: Path) -> Response:
             workspace,
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
+    
+    if operation == "pdf-to-images":
+        uploads = _save_uploads("file", 1, 1, input_directory)
+        _readable_pdfs(uploads)
+        output_zip = workspace / f"{uploads[0].stem}_immagini.zip"
+        convert_pdf_to_images_zip(uploads[0], output_zip, dpi=150)
+        return _file_response(output_zip, workspace, "application/zip")
 
-    uploads = _save_uploads("file", 1, 1, input_directory)
-    reader = _readable_pdfs(uploads)[0]
-    output = workspace / f"{uploads[0].stem}_text.txt"
-    output.write_text("".join(page.extract_text() or "" for page in reader.pages), encoding="utf-8")
-    return _file_response(output, workspace, "text/plain; charset=utf-8")
+    if operation == "extract-area":
+        uploads = _save_uploads("file", 1, 1, input_directory)
+        _readable_pdfs(uploads)
+        page_num = _integer(_text("page", "0"), "page")
+        rect_json = _text("rect", "{}")
+        try:
+            rect_coords = json.loads(rect_json)
+            if not all(k in rect_coords for k in ('x0', 'y0', 'x1', 'y1')):
+                raise ValueError
+        except (ValueError, json.JSONDecodeError):
+            raise ApiProblem(400, "Coordinate dell'area non valide.")
+            
+        output = workspace / f"{uploads[0].stem}_area.txt"
+        _extract_text_from_area(uploads[0], output, page_num, rect_coords)
+        return _file_response(output, workspace, "text/plain; charset=utf-8")
+
+    if operation == "extract-text":
+        uploads = _save_uploads("file", 1, 1, input_directory)
+        reader = _readable_pdfs(uploads)[0]
+        output = workspace / f"{uploads[0].stem}_text.txt"
+        
+        pages_spec = _text("pages", "").strip()
+        pages_to_extract = []
+
+        if pages_spec:
+            try:
+                pages_spec = pages_spec.replace(" ", "")
+                for part in pages_spec.split(","):
+                    if "-" in part:
+                        start_str, end_str = part.split("-", 1)
+                        start = int(start_str) - 1
+                        end = int(end_str)
+                        pages_to_extract.extend(reader.pages[max(0, start):min(len(reader.pages), end)])
+                    else:
+                        page_idx = int(part) - 1
+                        if 0 <= page_idx < len(reader.pages):
+                            pages_to_extract.append(reader.pages[page_idx])
+            except ValueError:
+                raise ApiProblem(400, "Formato delle pagine non valido.")
+        else:
+            pages_to_extract = reader.pages
+
+        extracted_text = "".join(page.extract_text() or "" for page in pages_to_extract)
+
+        if not extracted_text.strip():
+            raise ApiProblem(422, "Nessun testo trovato nelle pagine specificate.")
+
+        output.write_text(extracted_text, encoding="utf-8")
+        return _file_response(output, workspace, "text/plain; charset=utf-8")
+
+    abort(404)
 
 
 def _save_uploads(field_name: str, minimum: int, maximum: int, directory: Path) -> list[Path]:
@@ -988,6 +1043,38 @@ def _images_to_pdf(images: list[Path], output: Path) -> None:
         output.unlink(missing_ok=True)
         raise
 
+def convert_pdf_to_images_zip(pdf_path, output_zip_path, dpi=150):
+    with tempfile.TemporaryDirectory() as temp_dir:
+        doc = pymupdf.open(pdf_path)
+        zoom = dpi / 72
+        mat = pymupdf.Matrix(zoom, zoom)
+        image_paths = []
+        for page_num in range(doc.page_count):
+            page = doc[page_num]
+            pix = page.get_pixmap(matrix=mat)
+            image_filename = f"pagina_{page_num + 1:03d}.png"
+            image_path = os.path.join(temp_dir, image_filename)
+            pix.save(image_path)
+            image_paths.append(image_path)
+        doc.close()
+        with zipfile.ZipFile(output_zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+            for img_path in image_paths:
+                zipf.write(img_path, arcname=os.path.basename(img_path))
+
+def _extract_text_from_area(pdf_path: Path, output_path: Path, page_num: int, rect_coords: dict) -> None:
+    doc = pymupdf.open(pdf_path)
+    try:
+        if page_num < 0 or page_num >= doc.page_count:
+            raise ApiProblem(400, "Numero di pagina non valido.")
+        page = doc[page_num]
+        rect = pymupdf.Rect(rect_coords['x0'], rect_coords['y0'], rect_coords['x1'], rect_coords['y1'])
+        extracted_text = page.get_textbox(rect)
+        if not extracted_text.strip():
+            raise ApiProblem(422, "Nessun testo trovato nell'area selezionata.")
+        output_path.write_text(extracted_text, encoding="utf-8")
+    finally:
+        doc.close()
+
 
 def _safe_pdf_filename(supplied_name: str, index: int, used_names: set[str]) -> str:
     leaf = supplied_name.replace("\\", "/").rsplit("/", 1)[-1]
@@ -1005,7 +1092,6 @@ def _safe_pdf_filename(supplied_name: str, index: int, used_names: set[str]) -> 
     used_names.add(filename.casefold())
     return filename
 
-
 def _readable_pdfs(files: list[Path]) -> list[PdfReader]:
     readers = []
     for path in files:
@@ -1019,7 +1105,6 @@ def _readable_pdfs(files: list[Path]) -> list[PdfReader]:
             raise ApiProblem(422, "One or more PDFs are unreadable or password protected.") from error
     return readers
 
-
 def _anonymize_categories(raw: str) -> list[str]:
     try:
         categories = json.loads(raw)
@@ -1032,13 +1117,11 @@ def _anonymize_categories(raw: str) -> list[str]:
         raise ApiProblem(400, "Invalid anonymization categories.")
     return list(dict.fromkeys(categories))
 
-
 def _anonymize_terms(raw: str) -> list[str]:
     terms = [term.strip() for term in raw.splitlines() if term.strip()]
     if len(terms) > MAX_ANONYMIZE_TERMS or any(len(term) > 200 for term in terms):
         raise ApiProblem(400, "Use at most 50 search terms of up to 200 characters each.")
     return list(dict.fromkeys(terms))
-
 
 def _redaction_areas(raw: str) -> list[dict[str, float | int]]:
     try:
@@ -1073,7 +1156,6 @@ def _redaction_areas(raw: str) -> list[dict[str, float | int]]:
         normalized.append({"page": page, "x0": x0, "y0": y0, "x1": x1, "y1": y1})
     return normalized
 
-
 def _open_anonymization_pdf(path: Path):
     try:
         document = fitz.open(path)
@@ -1088,7 +1170,6 @@ def _open_anonymization_pdf(path: Path):
         raise
     except (fitz.FileDataError, RuntimeError, ValueError, OSError) as error:
         raise ApiProblem(422, "The PDF is unreadable or password protected.") from error
-
 
 def _anonymization_preview(
     source: Path,
@@ -1164,7 +1245,6 @@ def _anonymization_preview(
     finally:
         document.close()
 
-
 def _find_automatic_redactions(
     page: fitz.Page,
     page_number: int,
@@ -1216,7 +1296,6 @@ def _find_automatic_redactions(
                         suggestions.append(suggestion)
     return suggestions
 
-
 def _find_phone_matches(line_text: str):
     for match in PHONE_CANDIDATE_PATTERN.finditer(line_text):
         value = match.group().strip()
@@ -1232,7 +1311,6 @@ def _find_phone_matches(line_text: str):
             or digits.startswith("0") and len(digits) in {9, 10, 11}
         ):
             yield match
-
 
 def _find_name_redactions(
     line_words: list[tuple],
@@ -1283,18 +1361,15 @@ def _find_name_redactions(
             index += 1
     return suggestions
 
-
 def _name_token(value: str) -> str | None:
     token = value.strip(".,;:()[]{}<>\"'’")
     if token and all(character.isalpha() or character in {"'", "’", "-"} for character in token):
         return token
     return None
 
-
 def _is_capitalized_name(value: str) -> bool:
     token = _name_token(value)
     return bool(token and (token.isupper() or token[0].isupper()))
-
 
 def _find_term_redactions(
     page: fitz.Page,
@@ -1321,10 +1396,8 @@ def _words_rect(words: list[tuple]) -> fitz.Rect:
         max(word[3] for word in words),
     )
 
-
 def _display_rect(page: fitz.Page, rect: fitz.Rect) -> fitz.Rect:
     return rect * page.rotation_matrix
-
 
 def _suggestion(
     page_number: int,
@@ -1462,7 +1535,6 @@ def _file_response(path: Path, workspace: Path, mimetype: str) -> Response:
     response.call_on_close(lambda: _remove_workspace(workspace))
     return response
 
-
 def _remove_workspace(workspace: Path) -> None:
     try:
         shutil.rmtree(workspace)
@@ -1471,9 +1543,7 @@ def _remove_workspace(workspace: Path) -> None:
     except OSError:
         LOGGER.exception("Unable to remove a temporary PDF work directory.")
 
-
 app = create_app()
-
 
 if __name__ == "__main__":
     app.run(

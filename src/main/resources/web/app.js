@@ -9,8 +9,10 @@
     extract: "Estrai testo",
     anonymize: "Anonimizza PDF",
     "images-to-pdf": "Converti in PDF",
+    "pdf-to-images": "Converti PDF in Immagini",
     "docx-to-pdf": "Converti DOCX in PDF",
-    "pdf-to-docx": "Converti PDF in DOCX"
+    "pdf-to-docx": "Converti PDF in DOCX",
+	"extract-area": "Estrai Area"
   };
   const MAX_FILES = 32;
   const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png"];
@@ -33,7 +35,9 @@
     busy: false,
     pendingFocus: null,
     anonymizePreview: null,
-    anonymizePage: 0
+    anonymizePage: 0,
+	extractAreaPreview: null, 
+    extractAreaPage: 0        
   };
 
   const elements = {
@@ -74,9 +78,20 @@
     resultStatus: document.getElementById("result-status"),
     resultError: document.getElementById("result-error"),
     downloadLink: document.getElementById("download-link"),
-    progress: document.getElementById("progress-indicator")
+    progress: document.getElementById("progress-indicator"),
+	extractAreaView: document.getElementById("extract-area-view"), // <-- AGGIUNGI
+    extractAreaData: document.getElementById("extract-area-data"), // <-- AGGIUNGI
+    extractAreaStatus: document.getElementById("extract-area-status"), // <-- AGGIUNGI
+    extractAreaPageSelect: document.getElementById("extract-area-page-select"), // <-- AGGIUNGI
+    extractAreaPrevious: document.getElementById("extract-area-page-previous"), // <-- AGGIUNGI
+    extractAreaNext: document.getElementById("extract-area-page-next") // <-- AGGIUNGI
   };
-
+  elements.extractAreaPageSelect.addEventListener("change", () => {
+    state.extractAreaPage = Number(elements.extractAreaPageSelect.value);
+    renderExtractAreaPage();
+  });
+  elements.extractAreaPrevious.addEventListener("click", () => changeExtractAreaPage(-1));
+  elements.extractAreaNext.addEventListener("click", () => changeExtractAreaPage(1));
   elements.picker.addEventListener("change", addSelectedFiles);
   elements.clearSelection.addEventListener("click", clearSelectedFiles);
   elements.operationRadios.forEach((radio) => radio.addEventListener("change", onOperationChange));
@@ -154,7 +169,7 @@
   }
 
   function isDocumentOperation(operation) {
-    return operation === "docx-to-pdf" || operation === "pdf-to-docx";
+    return operation === "docx-to-pdf" || operation === "pdf-to-docx" || operation === "extract-area";
   }
 
   function isSupportedFile(file, imageOperation, operation) {
@@ -177,6 +192,176 @@
 
   function fileKey(file) {
     return [file.name, file.size, file.lastModified, file.type].join("\u0000");
+  }
+
+  // --- GESTIONE ESTRAI AREA ---
+
+  async function prepareExtractArea() {
+    if (state.busy || state.files.length !== 1) return;
+    
+    // Se l'anteprima è già pronta per questo file, non ricaricarla
+    if (state.extractAreaPreview && state.extractAreaPreview.fileKey === fileKey(state.files[0])) {
+      renderExtractAreaPreview();
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", state.files[0], state.files[0].name);
+    formData.append("categories", "[]"); 
+    formData.append("terms", "");
+
+    clearResult();
+    showResult();
+    setResultState("working");
+    elements.resultStatus.textContent = "Generazione anteprima in corso...";
+    elements.progress.hidden = false;
+    state.busy = true;
+    updateControls();
+
+    try {
+      const response = await fetch("api/anonymize-preview", { method: "POST", body: formData });
+      if (!response.ok) {
+        await handleFailure(response, "extract-area");
+        return;
+      }
+      const result = await response.json();
+      
+      state.extractAreaPreview = {
+        fileKey: fileKey(state.files[0]),
+        pages: result.pages
+      };
+      state.extractAreaPage = 0;
+      elements.extractAreaData.value = ""; 
+      elements.extractAreaStatus.textContent = "";
+      
+      renderExtractAreaPreview();
+      setResultState("success");
+      elements.resultStatus.textContent = "Anteprima pronta. Disegna un rettangolo sull'immagine.";
+      elements.resultError.textContent = "";
+    } catch (error) {
+      setResultState("error");
+      elements.resultStatus.textContent = "";
+      elements.resultError.textContent = "Non è stato possibile generare l'anteprima.";
+    } finally {
+      state.busy = false;
+      elements.progress.hidden = true;
+      updateControls();
+    }
+  }
+
+  function renderExtractAreaPreview() {
+    const preview = state.extractAreaPreview;
+    if (!preview) return;
+
+    elements.extractAreaPageSelect.replaceChildren();
+    preview.pages.forEach((_page, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      option.textContent = String(index + 1);
+      elements.extractAreaPageSelect.append(option);
+    });
+    elements.extractAreaPageSelect.value = String(state.extractAreaPage);
+    elements.extractAreaPageSelect.disabled = preview.pages.length < 2;
+    elements.extractAreaPrevious.disabled = state.extractAreaPage <= 0;
+    elements.extractAreaNext.disabled = state.extractAreaPage >= preview.pages.length - 1;
+
+    renderExtractAreaPage();
+  }
+
+  function renderExtractAreaPage() {
+    const preview = state.extractAreaPreview;
+    if (!preview || !preview.pages[state.extractAreaPage]) return;
+    
+    const page = preview.pages[state.extractAreaPage];
+    const layer = document.createElement("div");
+    layer.className = "anonymize-page-layer"; 
+    const image = document.createElement("img");
+    image.alt = "Anteprima della pagina " + (state.extractAreaPage + 1);
+    image.src = "data:image/png;base64," + page.image;
+    image.width = page.width;
+    image.height = page.height;
+    
+    const overlay = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    overlay.setAttribute("viewBox", "0 0 " + page.width + " " + page.height);
+    overlay.style.pointerEvents = "all";
+    overlay.style.cursor = "crosshair";
+
+    let dragStart = null;
+    let dragRect = null;
+
+    const pointFor = (event) => {
+      const bounds = overlay.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(page.width, (event.clientX - bounds.left) * page.width / bounds.width)),
+        y: Math.max(0, Math.min(page.height, (event.clientY - bounds.top) * page.height / bounds.height))
+      };
+    };
+
+    overlay.addEventListener("pointerdown", (event) => {
+      if (state.busy || event.button !== 0) return;
+      if (dragRect) dragRect.remove();
+      elements.extractAreaData.value = ""; 
+      
+      dragStart = pointFor(event);
+      dragRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      // Usa una classe CSS per lo stile del rettangolo in fase di disegno
+      dragRect.setAttribute("class", "anonymize-suggested-area"); 
+      dragRect.setAttribute("fill", "rgba(215, 54, 54, 0.25)");
+      dragRect.setAttribute("stroke", "#b51e2b");
+      dragRect.setAttribute("stroke-width", "2");
+      overlay.append(dragRect);
+      overlay.setPointerCapture(event.pointerId);
+    });
+
+    overlay.addEventListener("pointermove", (event) => {
+      if (!dragStart || !dragRect) return;
+      const point = pointFor(event);
+      dragRect.setAttribute("x", String(Math.min(dragStart.x, point.x)));
+      dragRect.setAttribute("y", String(Math.min(dragStart.y, point.y)));
+      dragRect.setAttribute("width", String(Math.abs(point.x - dragStart.x)));
+      dragRect.setAttribute("height", String(Math.abs(point.y - dragStart.y)));
+    });
+
+    overlay.addEventListener("pointerup", (event) => {
+      if (!dragStart || !dragRect) return;
+      const end = pointFor(event);
+      
+      // Controlla che l'area sia abbastanza grande (almeno 5x5 punti)
+      if (Math.abs(end.x - dragStart.x) > 5 && Math.abs(end.y - dragStart.y) > 5) {
+        const pdfX0 = Math.min(dragStart.x, end.x);
+        const pdfY0 = Math.min(dragStart.y, end.y);
+        const pdfX1 = Math.max(dragStart.x, end.x);
+        const pdfY1 = Math.max(dragStart.y, end.y);
+
+        const coords = { x0: pdfX0, y0: pdfY0, x1: pdfX1, y1: pdfY1 };
+        elements.extractAreaData.value = JSON.stringify(coords);
+        
+        // Fissa il rettangolo sull'immagine
+        dragRect.setAttribute("x", String(pdfX0));
+        dragRect.setAttribute("y", String(pdfY0));
+        dragRect.setAttribute("width", String(pdfX1 - pdfX0));
+        dragRect.setAttribute("height", String(pdfY1 - pdfY0));
+        
+        elements.extractAreaStatus.textContent = "Area selezionata. Clicca 'Estrai testo dall'area' in basso.";
+        updateControls(); 
+      } else {
+        // Se il trascinamento è troppo corto, rimuovi il rettangolo
+        dragRect.remove();
+        elements.extractAreaStatus.textContent = "";
+      }
+      dragStart = null;
+      dragRect = null;
+    });
+
+    layer.append(image, overlay);
+    elements.extractAreaView.replaceChildren(layer);
+  }
+
+  function changeExtractAreaPage(delta) {
+    const preview = state.extractAreaPreview;
+    if (!preview) return;
+    state.extractAreaPage = Math.max(0, Math.min(preview.pages.length - 1, state.extractAreaPage + delta));
+    renderExtractAreaPreview();
   }
 
   function renderFiles(focusTarget) {
@@ -332,6 +517,9 @@
       elements.runButton.textContent = hasCurrentAnonymizationPreview()
         ? "Anonimizza e scarica PDF"
         : "Analizza PDF";
+    } 
+	  else if (operation === "extract-area") { 
+      elements.runButton.textContent = "Estrai testo dall'area";
     }
     elements.runButton.disabled = state.busy || !requirement.valid ||
       (operation === "anonymize" && hasCurrentAnonymizationPreview() &&
@@ -346,6 +534,10 @@
         : "Per unire i PDF, usa i pulsanti su e giù per impostare l'ordine: il primo file determina il nome del risultato.";
     elements.privacyNote.textContent = "I documenti vengono elaborati sul server e rimossi al termine della richiesta.";
     syncFieldErrors(operation);
+	// Se l'operazione è extract-area e c'è 1 file, prepara l'anteprima
+    if (operation === "extract-area" && state.files.length === 1) {
+      prepareExtractArea();
+    }
   }
 
   function selectionRequirement(operation) {
@@ -444,6 +636,10 @@
       return { valid: false, message: "Seleziona un solo documento DOCX da convertire." };
     } else if (operation === "pdf-to-docx" && state.files.length !== 1) {
       return { valid: false, message: "Seleziona un solo PDF da convertire in DOCX." };
+    } else if (operation === "pdf-to-images" && state.files.length !== 1) {
+      return { valid: false, message: "Seleziona un solo PDF da convertire in immagini." };
+    } else if (operation === "extract-area" && state.files.length !== 1) {
+      return { valid: false, message: "Seleziona un solo PDF da cui estrarre l'area." };
     }
     return { valid: true, message: operation === "merge"
       ? "I PDF saranno uniti nell'ordine mostrato nell'elenco."
@@ -829,7 +1025,8 @@
   function buildRequest(operation) {
     const formData = new FormData();
     const fileField = operation === "split" || operation === "extract" || operation === "anonymize" ||
-      operation === "docx-to-pdf" || operation === "pdf-to-docx"
+      operation === "docx-to-pdf" || operation === "pdf-to-docx" || operation === "pdf-to-images" || 
+      operation === "extract-area"
       ? "file"
       : operation === "images-to-pdf" ? "images" : "files";
     state.files.forEach((file) => formData.append(fileField, file, file.name));
@@ -839,8 +1036,18 @@
         formData.append("pagesPerPart", elements.pagesPerPart.value);
       } else {
         formData.append("pagesPerPart", "1");
-      }
-    } else if (operation === "rename") {
+      } } else if (operation === "extract-area") { 
+      const areaData = document.getElementById("extract-area-data").value;
+      if (areaData) {
+        formData.append("rect", areaData);
+        formData.append("page", String(state.extractAreaPage));
+      } } 
+	    else if (operation === "extract") {
+      const pagesInput = document.getElementById("extract-pages");
+      if (pagesInput && pagesInput.value.trim() !== "") {
+        formData.append("pages", pagesInput.value.trim());
+      } }
+	  else if (operation === "rename") {
       const mode = document.querySelector('input[name="rename-mode"]:checked').value;
       formData.append("mode", mode);
       if (mode === "sequential") {
@@ -951,6 +1158,7 @@
     if (operation === "images-to-pdf") return "immagini.pdf";
     if (operation === "pdf-to-docx") return "documento.docx";
     if (operation === "docx-to-pdf") return "documento.pdf";
+	if (operation === "pdf-to-images") return "immagini_pdf.zip";
     return "testo-estratto.txt";
   }
 
